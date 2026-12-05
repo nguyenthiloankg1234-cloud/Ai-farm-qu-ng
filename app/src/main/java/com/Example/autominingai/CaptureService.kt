@@ -14,6 +14,8 @@ import android.os.*
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -41,7 +43,10 @@ class CaptureService : Service() {
     private var handler: Handler? = null
     private var wm: WindowManager? = null
     private var panel: LinearLayout? = null
+    private var collapsedBubble: TextView? = null
+    private var panelParams: WindowManager.LayoutParams? = null
     private var status: TextView? = null
+    private var editMode = false
     @Volatile private var scanning = false
     @Volatile private var busy = false
     private var widthPx = 0
@@ -150,13 +155,22 @@ class CaptureService : Service() {
     }
 
     private fun showPanel() {
-        if (panel != null) return
+        if (panel != null || collapsedBubble != null) return
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(10, 8, 10, 8)
             setBackgroundColor(0xE8202020.toInt())
         }
+        val heading = TextView(this).apply {
+            text = "AUTO MINING AI • GIỮ ĐỂ DI CHUYỂN"
+            textSize = 12f
+            setTextColor(0xFFFFD54F.toInt())
+            setPadding(8, 6, 8, 6)
+        }
+        installDragHandle(heading)
+
         status = TextView(this).apply {
             text = "ĐANG KHỞI TẠO..."
             textSize = 13f
@@ -171,21 +185,41 @@ class CaptureService : Service() {
             }
         }
         val stop = Button(this).apply {
-            text = "DỪNG"
+            text = "DỪNG QUÉT"
             setOnClickListener {
                 stopScan()
                 start.text = "BẮT ĐẦU"
             }
         }
+        val move = Button(this).apply {
+            text = "MỞ KHÓA VỊ TRÍ"
+            setOnClickListener {
+                editMode = !editMode
+                text = if (editMode) "KHÓA VỊ TRÍ" else "MỞ KHÓA VỊ TRÍ"
+                setStatus(
+                    if (editMode) "ĐÃ MỞ KHÓA • KÉO DÒNG TIÊU ĐỀ ĐỂ DI CHUYỂN"
+                    else "ĐÃ KHÓA VỊ TRÍ"
+                )
+            }
+        }
+        val collapse = Button(this).apply {
+            text = "THU GỌN"
+            setOnClickListener { collapsePanel() }
+        }
         val close = Button(this).apply {
-            text = "ĐÓNG"
+            text = "TẮT DỊCH VỤ"
             setOnClickListener { stopSelf() }
         }
+
+        box.addView(heading)
         box.addView(status)
         box.addView(start)
         box.addView(stop)
+        box.addView(move)
+        box.addView(collapse)
         box.addView(close)
-        val lp = WindowManager.LayoutParams(
+
+        val lp = panelParams ?: WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -196,12 +230,104 @@ class CaptureService : Service() {
             x = 18
             y = 170
         }
+        panelParams = lp
         try {
             wm?.addView(box, lp)
             panel = box
         } catch (e: Exception) {
             Toast.makeText(this, "Không thể hiện bảng điều khiển: ${e.message}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    // Chỉ kéo được bảng khi người dùng chủ động mở khóa vị trí.
+    private fun installDragHandle(view: View) {
+        var downX = 0f
+        var downY = 0f
+        var initialX = 0
+        var initialY = 0
+        var moved = false
+
+        view.setOnTouchListener { _, event ->
+            val lp = panelParams
+            if (!editMode || lp == null) {
+                return@setOnTouchListener false
+            }
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    initialX = lp.x
+                    initialY = lp.y
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (dx * dx + dy * dy > 64f) moved = true
+                    // Với gravity END, kéo sang phải thì giá trị x phải giảm.
+                    lp.x = (initialX - (event.rawX - downX).roundToInt()).coerceAtLeast(0)
+                    lp.y = (initialY + (event.rawY - downY).roundToInt()).coerceAtLeast(0)
+                    try {
+                        val overlay = panel ?: collapsedBubble ?: view
+                        wm?.updateViewLayout(overlay, lp)
+                    } catch (_: Exception) {
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (view === collapsedBubble && !moved) expandPanel()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> true
+                else -> true
+            }
+        }
+    }
+
+    private fun collapsePanel() {
+        val current = panel ?: return
+        val lp = panelParams ?: return
+        try {
+            wm?.removeView(current)
+        } catch (_: Exception) {
+        }
+        panel = null
+
+        val bubble = TextView(this).apply {
+            text = "AI"
+            textSize = 16f
+            setTextColor(-1)
+            setPadding(18, 14, 18, 14)
+            setBackgroundColor(0xEE1565C0.toInt())
+            gravity = Gravity.CENTER
+            setOnClickListener { expandPanel() }
+        }
+        // Khi đang mở khóa, có thể kéo cả nút AI đến vị trí khác.
+        installDragHandle(bubble)
+        try {
+            wm?.addView(bubble, lp)
+            collapsedBubble = bubble
+        } catch (e: Exception) {
+            Toast.makeText(this, "Không thể thu gọn bảng: ${e.message}", Toast.LENGTH_SHORT).show()
+            showPanel()
+        }
+    }
+
+    private fun expandPanel() {
+        val bubble = collapsedBubble ?: return
+        val lp = panelParams ?: return
+        try {
+            wm?.removeView(bubble)
+        } catch (_: Exception) {
+        }
+        collapsedBubble = null
+        val expanded = panel
+        if (expanded != null) return
+        // showPanel tái sử dụng LayoutParams cũ; trạng thái quét không bị thay đổi.
+        panelParams = lp
+        showPanel()
     }
 
     private fun startScan() {
@@ -352,7 +478,13 @@ class CaptureService : Service() {
             panel?.let { wm?.removeView(it) }
         } catch (_: Exception) {
         }
+        try {
+            collapsedBubble?.let { wm?.removeView(it) }
+        } catch (_: Exception) {
+        }
         panel = null
+        collapsedBubble = null
+        panelParams = null
         display?.release()
         display = null
         reader?.close()
