@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Auto Mining AI</string>
+    <string name="accessibility_description">Cho phép Auto Mining AI chạm vào các mục tiêu đã được nhận diện trên màn hình khi bạn bật START.</string>
+</resources>
